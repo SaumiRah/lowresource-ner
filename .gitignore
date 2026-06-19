@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Trained model artifacts (regenerate with scripts/train.py)
+models/
+
+# .NET / Blazor
+bin/
+obj/
+
+# OS
+.DS_Store

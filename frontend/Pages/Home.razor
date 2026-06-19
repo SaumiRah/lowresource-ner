@@ -1,0 +1,154 @@
+@page "/"
+@using LowResourceNer.Frontend.Services
+@using Markdig
+@inject NerService Ner
+@inject NavigationManager Nav
+@implements IDisposable
+
+<PageTitle>Low-Resource NER</PageTitle>
+
+<h1>Danish Named-Entity Recognizer</h1>
+<p class="lede">
+    A cross-lingual transfer demonstrator: an NER model pretrained on high-resource English
+    and fine-tuned on low-resource Danish. Paste Danish text below to see the entities it finds.
+</p>
+
+@if (_info?.Metrics?.Transfer is { } t)
+{
+    <div class="banner">
+        Transfer model on Danish test &mdash;
+        <strong>F1 @t.F1.ToString("0.0")%</strong>
+        (precision @t.Precision.ToString("0.0")%, recall @t.Recall.ToString("0.0")%)
+        @if (_info.Metrics.Baseline is { } b)
+        {
+            <span class="banner-sub">vs. Danish-only baseline F1 @b.F1.ToString("0.0")%</span>
+        }
+    </div>
+}
+
+<textarea @bind="_text" rows="4" placeholder="Skriv eller indsæt dansk tekst her..."></textarea>
+
+<div class="actions">
+    <button class="btn primary" @onclick="Annotate" disabled="@_loading">
+        @(_loading ? "Finding…" : "Find entities")
+    </button>
+    <button class="btn" @onclick="LoadSample" disabled="@_loading">Load sample</button>
+</div>
+
+@if (_error is not null)
+{
+    <p class="error">@_error</p>
+}
+
+@if (_result is not null)
+{
+    <div class="legend">
+        @foreach (var label in Labels.Keys)
+        {
+            <span class="chip @CssFor(label)">@label</span>
+        }
+    </div>
+
+    <div class="highlighted">@((MarkupString)RenderHighlighted())</div>
+
+    @if (_result.Entities.Count == 0)
+    {
+        <p class="muted">No entities found.</p>
+    }
+    else
+    {
+        <table class="entities">
+            <thead><tr><th>Entity</th><th>Type</th></tr></thead>
+            <tbody>
+                @foreach (var e in _result.Entities)
+                {
+                    <tr><td>@e.Text</td><td><span class="chip @CssFor(e.Label)">@e.Label</span></td></tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@if (_readme is not null)
+{
+    <details class="readme" open>
+        <summary>About this project (README)</summary>
+        <article class="readme-body">@((MarkupString)_readme)</article>
+    </details>
+}
+
+@code {
+    private static readonly Dictionary<string, string> Labels = new()
+    {
+        ["PER"] = "Person", ["ORG"] = "Organization", ["LOC"] = "Location", ["MISC"] = "Miscellaneous",
+    };
+
+    private const string Sample =
+        "På fredag har SID inviteret til reception i SID-huset i anledning af at formanden Kjeld Christensen går ind i de glade tressere .";
+
+    private string _text = "";
+    private bool _loading;
+    private string? _error;
+    private AnnotateResponse? _result;
+    private InfoResponse? _info;
+    private string? _readme;
+    private readonly HttpClient _host = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _host.BaseAddress = new Uri(Nav.BaseUri);
+
+        try { _info = await Ner.GetInfoAsync(); }
+        catch { /* backend may be offline; banner just won't show */ }
+
+        try
+        {
+            var markdown = await _host.GetStringAsync("README.md");
+            var pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().Build();
+            _readme = Markdown.ToHtml(markdown, pipeline);
+        }
+        catch { /* README is optional; section just won't show */ }
+    }
+
+    public void Dispose() => _host.Dispose();
+
+    private void LoadSample() => _text = Sample;
+
+    private async Task Annotate()
+    {
+        _error = null;
+        if (string.IsNullOrWhiteSpace(_text)) { _error = "Please enter some text."; return; }
+        _loading = true;
+        try
+        {
+            _result = await Ner.AnnotateAsync(_text);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not reach the NER backend ({ex.Message}). Is it running on the configured URL?";
+            _result = null;
+        }
+        finally { _loading = false; }
+    }
+
+    private static string CssFor(string label) => $"ent-{label.ToLowerInvariant()}";
+
+    private string RenderHighlighted()
+    {
+        if (_result is null) return "";
+        var text = _result.Text;
+        var ents = _result.Entities.OrderBy(e => e.Start).ToList();
+        var sb = new System.Text.StringBuilder();
+        var cursor = 0;
+        foreach (var e in ents)
+        {
+            if (e.Start < cursor || e.End > text.Length) continue; // skip overlaps / out-of-range
+            sb.Append(System.Net.WebUtility.HtmlEncode(text[cursor..e.Start]));
+            var span = System.Net.WebUtility.HtmlEncode(text[e.Start..e.End]);
+            sb.Append($"<mark class=\"{CssFor(e.Label)}\">{span}<sup>{e.Label}</sup></mark>");
+            cursor = e.End;
+        }
+        sb.Append(System.Net.WebUtility.HtmlEncode(text[cursor..]));
+        return sb.ToString();
+    }
+}
